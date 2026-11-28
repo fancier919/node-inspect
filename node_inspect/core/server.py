@@ -12,10 +12,10 @@ from PySide6.QtCore import QObject, Signal, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from node_inspect.ui.main_window import MainWindow
-from node_inspect.core.ipc import SERVER_INFO_PATH, CONFIG_DIR
+from node_inspect.core.ipc import SERVER_INFO_PATH, CONFIG_DIR, DEFAULT_SERVER_PORT
 
 
-def _force_foreground_window(win: MainWindow) -> None:
+def force_foreground_window(win: MainWindow) -> None:
     """Force window to appear in the foreground on Windows even when spawned from a background daemon."""
     win.setWindowState((win.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
     win.show()
@@ -92,9 +92,12 @@ class NodeInspectServer(QObject):
         if preload:
             self._preload_heavy_libraries()
 
-        # Socket setup
+        # Socket setup: prefer fixed DEFAULT_SERVER_PORT so clients and --stop can always find it
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.bind(("127.0.0.1", 0))
+        try:
+            self.sock.bind(("127.0.0.1", DEFAULT_SERVER_PORT))
+        except OSError:
+            self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.sock.listen(10)
 
@@ -105,11 +108,14 @@ class NodeInspectServer(QObject):
         self.thread.start()
 
     def _preload_heavy_libraries(self):
-        """Preload heavy libraries so subsequent file open is fast."""
+        """Preload heavy libraries and warm up Qt MainWindow construction."""
         try:
             import pandas
             import pyarrow.parquet
             import numpy
+            # Warm up Qt widget creation/style initialization without showing
+            warmup_win = MainWindow()
+            warmup_win.deleteLater()
         except Exception:
             pass
 
@@ -124,10 +130,13 @@ class NodeInspectServer(QObject):
             json.dump(info, f, indent=2)
 
     def _remove_server_info(self):
-        """Clean up server info file on exit."""
+        """Clean up server info file on exit only if it belongs to this server instance."""
         try:
             if os.path.isfile(SERVER_INFO_PATH):
-                os.remove(SERVER_INFO_PATH)
+                with open(SERVER_INFO_PATH, "r", encoding="utf-8") as f:
+                    info = json.load(f)
+                if info.get("pid") == os.getpid() or info.get("port") == self.port:
+                    os.remove(SERVER_INFO_PATH)
         except Exception:
             pass
 
@@ -148,7 +157,7 @@ class NodeInspectServer(QObject):
         while self.running:
             try:
                 conn, _ = self.sock.accept()
-                conn.settimeout(3.0)
+                conn.settimeout(5.0)
                 raw_text = self._recv_line(conn)
                 if not raw_text:
                     conn.close()
@@ -157,14 +166,19 @@ class NodeInspectServer(QObject):
                 req = json.loads(raw_text)
                 action = req.get("action", "open")
 
-                if action == "open":
+                if action == "ping":
+                    conn.sendall(b"PONG\n")
+                elif action == "open":
                     path = req.get("path") or ""
+                    # Re-ensure server.json exists in case it was ever deleted externally
+                    if not os.path.isfile(SERVER_INFO_PATH):
+                        self._save_server_info()
                     done_event = threading.Event()
                     self._cmd_queue.put((path, done_event))
                     # Emit signal for immediate wakeup if event loop is active
                     self.request_open.emit(path, done_event)
                     # Wait until Qt main thread actually creates and shows the window
-                    if done_event.wait(timeout=2.5):
+                    if done_event.wait(timeout=4.5):
                         conn.sendall(b"OK\n")
                     else:
                         conn.sendall(b"ERR\n")
@@ -207,13 +221,13 @@ class NodeInspectServer(QObject):
         self.windows.append(win)
         win.destroyed.connect(lambda *_: self._on_window_destroyed(win))
 
-        _force_foreground_window(win)
+        force_foreground_window(win)
 
         if file_path and os.path.isfile(file_path):
             win.load_file(file_path)
 
         # Re-assert foreground activation shortly after showing/loading
-        QTimer.singleShot(50, lambda: _force_foreground_window(win))
+        QTimer.singleShot(50, lambda: force_foreground_window(win))
 
         return win
 

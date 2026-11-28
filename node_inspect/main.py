@@ -47,11 +47,18 @@ def main():
                 break
 
     # 2. If not running in explicit server mode, check if a daemon server is already active
-    # If active, delegate opening to it and exit immediately (10ms startup!)
+    # If active, delegate opening to it and exit immediately
     if not is_server_mode:
         from node_inspect.core.ipc import send_to_server
         if send_to_server(target_file):
             # Successfully sent to server, exit immediately
+            sys.exit(0)
+    else:
+        # If starting in --server mode, check if a server is already running
+        from node_inspect.core.ipc import is_server_running, send_to_server
+        if is_server_running():
+            if target_file:
+                send_to_server(target_file)
             sys.exit(0)
 
     # 3. Otherwise, launch GUI / server
@@ -67,17 +74,20 @@ def main():
     from node_inspect.core.config import ConfigManager
     ConfigManager.ensure_config()
 
-    from node_inspect.core.server import NodeInspectServer
-    server = NodeInspectServer(app, app_icon, preload=is_server_mode)
-
-    # If --server mode without files, just run in background waiting for requests
-    # If normal startup, open initial window
-    if not is_server_mode or target_file:
-        server.open_new_window(target_file)
-
-    # Keep server running even if windows close when in --server mode
     if is_server_mode:
+        from node_inspect.core.server import NodeInspectServer
+        server = NodeInspectServer(app, app_icon, preload=True)
+        if target_file:
+            server.open_new_window(target_file)
         app.setQuitOnLastWindowClosed(False)
+    else:
+        # Standalone fallback window: do NOT create NodeInspectServer or overwrite server.json
+        from node_inspect.core.server import force_foreground_window
+        win = MainWindow()
+        win.setWindowIcon(app_icon)
+        force_foreground_window(win)
+        if target_file and os.path.isfile(target_file):
+            win.load_file(target_file)
 
     sys.exit(app.exec())
 
