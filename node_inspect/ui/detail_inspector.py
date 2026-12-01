@@ -12,6 +12,89 @@ from PySide6.QtWidgets import (
 
 from node_inspect.ui.theme import COLORS, get_type_color
 
+MAX_PREVIEW_CHARS = 50_000
+MAX_BYTES_HEX_PREVIEW = 1024
+MAX_CELL_PREVIEW_CHARS = 500
+
+
+def _format_bytes_preview(data: bytes | bytearray, max_bytes: int = MAX_BYTES_HEX_PREVIEW) -> str:
+    """Format bytes/bytearray as a bounded hex + ASCII dump so huge binary blobs never freeze the UI."""
+    total = len(data)
+    preview = bytes(data[:max_bytes])
+    lines = [f"Binary data ({total:,} bytes):"]
+    for offset in range(0, len(preview), 16):
+        chunk = preview[offset:offset + 16]
+        hex_part = " ".join(f"{b:02x}" for b in chunk)
+        ascii_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        lines.append(f"{offset:08x}: {hex_part:<47}  |{ascii_part}|")
+    if total > max_bytes:
+        lines.append(f"\n... (truncated: showing first {max_bytes:,} of {total:,} bytes)")
+    return "\n".join(lines)
+
+
+def _sanitize_for_json_preview(
+    obj: Any,
+    depth: int = 0,
+    max_depth: int = 8,
+    max_items: int = 200,
+    max_str_len: int = 2000,
+) -> Any:
+    """Recursively bound large structures and binary blobs before json.dumps."""
+    if isinstance(obj, (bytes, bytearray)):
+        return f"<{type(obj).__name__}: {len(obj):,} bytes>"
+    if isinstance(obj, str):
+        if len(obj) > max_str_len:
+            return obj[:max_str_len] + f"... ({len(obj):,} chars total)"
+        return obj
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if depth >= max_depth:
+        if isinstance(obj, dict):
+            return f"<dict: {len(obj)} entries>"
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            return f"<{type(obj).__name__}: {len(obj)} items>"
+        return f"<{type(obj).__name__}>"
+    if isinstance(obj, dict):
+        result = {}
+        for idx, (k, v) in enumerate(obj.items()):
+            if idx >= max_items:
+                result["..."] = f"<{len(obj) - max_items} more entries omitted>"
+                break
+            result[str(k)] = _sanitize_for_json_preview(v, depth + 1, max_depth, max_items, max_str_len)
+        return result
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        items = list(obj)
+        result_list = [
+            _sanitize_for_json_preview(v, depth + 1, max_depth, max_items, max_str_len)
+            for v in items[:max_items]
+        ]
+        if len(items) > max_items:
+            result_list.append(f"<... {len(items) - max_items} more items omitted>")
+        return result_list
+    rep = str(obj)
+    if len(rep) > max_str_len:
+        return rep[:max_str_len] + f"... ({len(rep):,} chars total)"
+    return rep
+
+
+def _truncate_text(text: str, max_chars: int = MAX_PREVIEW_CHARS) -> str:
+    """Truncate text exceeding max_chars with a clear notice."""
+    if len(text) > max_chars:
+        return text[:max_chars] + f"\n\n... (truncated: showing first {max_chars:,} of {len(text):,} chars)"
+    return text
+
+
+def _format_cell_value(val: Any) -> str:
+    """Safely format a single table cell value without freezing on huge strings or bytes."""
+    if val is None or (isinstance(val, float) and str(val) == "nan"):
+        return "NaN"
+    if isinstance(val, (bytes, bytearray)):
+        return f"<{type(val).__name__}: {len(val):,} bytes>"
+    s = str(val)
+    if len(s) > MAX_CELL_PREVIEW_CHARS:
+        return s[:MAX_CELL_PREVIEW_CHARS] + "..."
+    return s
+
 
 class DataFrameTableModel(QAbstractTableModel):
     """Virtual table model for Pandas DataFrame and Series with fast pagination limit."""
@@ -49,9 +132,7 @@ class DataFrameTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             try:
                 val = self.df.iat[index.row(), index.column()]
-                if val is None or (isinstance(val, float) and str(val) == "nan"):
-                    return "NaN"
-                return str(val)
+                return _format_cell_value(val)
             except Exception:
                 return ""
         elif role == Qt.ItemDataRole.TextAlignmentRole:
@@ -209,8 +290,13 @@ class DetailInspectorWidget(QWidget):
         data_type = self._current_data_type
         text_content = ""
         try:
-            if isinstance(value, (dict, list)):
-                text_content = json.dumps(value, indent=2, ensure_ascii=False, default=str)
+            if isinstance(value, (bytes, bytearray)):
+                text_content = _format_bytes_preview(value)
+            elif isinstance(value, str):
+                text_content = _truncate_text(value)
+            elif isinstance(value, (dict, list, tuple, set, frozenset)):
+                sanitized = _sanitize_for_json_preview(value)
+                text_content = _truncate_text(json.dumps(sanitized, indent=2, ensure_ascii=False, default=str))
             elif data_type == "DataFrame":
                 col_preview = list(value.columns)
                 if len(col_preview) > 50:
@@ -223,7 +309,7 @@ class DetailInspectorWidget(QWidget):
                     dtype_preview += f"\n... ({len(value.columns) - 50} more dtypes omitted)"
 
                 head_preview = str(value.head(10))
-                text_content = (
+                text_content = _truncate_text(
                     f"Shape: {value.shape[0]} rows × {value.shape[1]} cols\n\n"
                     f"Columns:\n{col_preview_str}\n\n"
                     f"Data Types:\n{dtype_preview}\n\n"
@@ -231,12 +317,12 @@ class DetailInspectorWidget(QWidget):
                 )
             elif data_type == "Series":
                 head_preview = str(value.head(10))
-                text_content = (
+                text_content = _truncate_text(
                     f"Length: {len(value)}, Dtype: {value.dtype}\n\n"
                     f"Head (10 items):\n{head_preview}"
                 )
             elif data_type == "ndarray":
-                text_content = (
+                text_content = _truncate_text(
                     f"ndarray details:\n"
                     f"Shape: {value.shape}\n"
                     f"Dtype: {value.dtype}\n"
@@ -245,9 +331,9 @@ class DetailInspectorWidget(QWidget):
                     f"Array representation:\n{str(value)}"
                 )
             else:
-                text_content = str(value)
+                text_content = _truncate_text(str(value))
         except Exception as e:
-            text_content = f"<Error inspecting value: {e}>\n{repr(value)}"
+            text_content = _truncate_text(f"<Error inspecting value: {e}>")
 
         self.text_edit.setPlainText(text_content)
         self._text_dirty = False

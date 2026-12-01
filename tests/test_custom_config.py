@@ -144,6 +144,20 @@ class TestCustomConfigAndLoader(unittest.TestCase):
         finally:
             ConfigManager.get_actions = original_actions
 
+    def test_server_port_config(self):
+        original_ensure = ConfigManager.ensure_config
+        try:
+            ConfigManager.ensure_config = classmethod(lambda cls: {"server_port": 48123})
+            self.assertEqual(ConfigManager.get_server_port(), 48123)
+
+            ConfigManager.ensure_config = classmethod(lambda cls: {"server_port": 0})
+            self.assertEqual(ConfigManager.get_server_port(), 0)
+
+            ConfigManager.ensure_config = classmethod(lambda cls: {"server_port": "invalid"})
+            self.assertEqual(ConfigManager.get_server_port(), 51789)
+        finally:
+            ConfigManager.ensure_config = original_ensure
+
 
 if __name__ == "__main__":
     unittest.main()

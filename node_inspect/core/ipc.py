@@ -6,9 +6,10 @@ import socket
 import sys
 from typing import List, Optional, Tuple
 
+from node_inspect.core.config import ConfigManager, DEFAULT_SERVER_PORT
+
 CONFIG_DIR = os.path.expanduser("~/.node-inspect")
 SERVER_INFO_PATH = os.path.join(CONFIG_DIR, "server.json")
-DEFAULT_SERVER_PORT = 51789
 
 
 def _allow_set_foreground_window(server_pid: int) -> None:
@@ -41,8 +42,9 @@ def _get_candidate_endpoints() -> List[Tuple[int, int, bool]]:
         except Exception:
             pass
 
-    if DEFAULT_SERVER_PORT not in seen_ports:
-        candidates.append((DEFAULT_SERVER_PORT, 0, False))
+    configured_port = ConfigManager.get_server_port()
+    if configured_port > 0 and configured_port not in seen_ports:
+        candidates.append((configured_port, 0, False))
 
     return candidates
 

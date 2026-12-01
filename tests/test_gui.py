@@ -129,6 +129,27 @@ class TestGuiHeadless(unittest.TestCase):
         self.window._toggle_theme()
         self.assertFalse(ThemeManager.is_dark())
 
+    def test_large_bytes_and_text_preview_bounded(self):
+        """Verify huge bytes, strings, and nested binary blobs are safely truncated in inspector."""
+        huge_bytes = b"PK\x03\x04" + (b"\xAB" * 2_000_000)
+        self.window.detail_inspector.display_node("archive.zip", huge_bytes, "bytes", "<2000004 bytes>")
+        rendered_bytes = self.window.detail_inspector.text_edit.toPlainText()
+        self.assertIn("Binary data (2,000,004 bytes):", rendered_bytes)
+        self.assertIn("truncated: showing first 1,024", rendered_bytes)
+        self.assertLess(len(rendered_bytes), 10_000)
+
+        huge_str = "A" * 200_000
+        self.window.detail_inspector.display_node("big_text", huge_str, "str", "(200000 chars)")
+        rendered_str = self.window.detail_inspector.text_edit.toPlainText()
+        self.assertIn("truncated: showing first 50,000 of 200,000 chars", rendered_str)
+        self.assertLess(len(rendered_str), 55_000)
+
+        nested_blob = {"payload": huge_bytes, "items": list(range(1000))}
+        self.window.detail_inspector.display_node("nested", nested_blob, "dict", "{2 entries}")
+        rendered_nested = self.window.detail_inspector.text_edit.toPlainText()
+        self.assertIn("<bytes: 2,000,004 bytes>", rendered_nested)
+        self.assertIn("more items omitted", rendered_nested)
+
 
 if __name__ == "__main__":
     unittest.main()

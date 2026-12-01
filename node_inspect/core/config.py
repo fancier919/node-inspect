@@ -5,7 +5,10 @@ import os
 from typing import Any, Dict, List, Optional
 
 
+DEFAULT_SERVER_PORT = 51789
+
 DEFAULT_CONFIG = {
+    "server_port": DEFAULT_SERVER_PORT,
     "extensions": {
         "json": [".json"],
         "parquet": [".parquet", ".pq"],
@@ -39,6 +42,19 @@ class ConfigManager:
                 return json.load(f)
         except Exception:
             return DEFAULT_CONFIG
+
+    @classmethod
+    def get_server_port(cls) -> int:
+        """Return configured daemon server port (0 for OS auto-assign, default 51789)."""
+        config = cls.ensure_config()
+        raw_port = config.get("server_port", DEFAULT_SERVER_PORT)
+        try:
+            port = int(raw_port)
+            if 0 <= port <= 65535:
+                return port
+        except (TypeError, ValueError):
+            pass
+        return DEFAULT_SERVER_PORT
 
     @classmethod
     def get_extension_mapping(cls) -> Dict[str, str]:

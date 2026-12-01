@@ -12,7 +12,8 @@ from PySide6.QtCore import QObject, Signal, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from node_inspect.ui.main_window import MainWindow
-from node_inspect.core.ipc import SERVER_INFO_PATH, CONFIG_DIR, DEFAULT_SERVER_PORT
+from node_inspect.core.config import ConfigManager
+from node_inspect.core.ipc import SERVER_INFO_PATH, CONFIG_DIR
 
 
 def force_foreground_window(win: MainWindow) -> None:
@@ -92,10 +93,11 @@ class NodeInspectServer(QObject):
         if preload:
             self._preload_heavy_libraries()
 
-        # Socket setup: prefer fixed DEFAULT_SERVER_PORT so clients and --stop can always find it
+        # Socket setup: prefer configured server_port (or OS auto-assign if 0 or busy)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        configured_port = ConfigManager.get_server_port()
         try:
-            self.sock.bind(("127.0.0.1", DEFAULT_SERVER_PORT))
+            self.sock.bind(("127.0.0.1", configured_port))
         except OSError:
             self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
