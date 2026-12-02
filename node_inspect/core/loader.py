@@ -88,7 +88,7 @@ class DataLoader:
         elif file_type == "yaml":
             try:
                 import ruamel.yaml as yaml
-                y = yaml.YAML(typ="safe")
+                y = yaml.YAML(typ="rt")
                 with open(file_path, "r", encoding="utf-8-sig") as f:
                     return y.load(f)
             except ImportError:
@@ -112,6 +112,55 @@ class DataLoader:
                 except UnicodeDecodeError:
                     with open(file_path, "rb") as f:
                         return f.read()
+
+    @staticmethod
+    def is_editable_file(file_path: Optional[str], loaded_data: Any) -> bool:
+        """Return True if the file is a notepad-editable text format (JSON, YAML, or plain text)."""
+        if not file_path or isinstance(loaded_data, (bytes, bytearray)):
+            return False
+        file_type = ConfigManager.get_file_type(file_path)
+        if file_type in ("json", "yaml"):
+            return True
+        if file_type is None and isinstance(loaded_data, str):
+            return True
+        return False
+
+    @staticmethod
+    def save_file(file_path: str, data: Any) -> None:
+        """Safely write JSON, YAML, or plain text back to disk using an atomic temp-file swap."""
+        import tempfile
+
+        file_path = file_path.strip().strip('"').strip("'")
+        file_type = ConfigManager.get_file_type(file_path)
+
+        if file_type not in ("json", "yaml") and not (file_type is None and isinstance(data, str)):
+            raise ValueError(f"Saving is not supported for file type: {file_type or type(data).__name__}")
+
+        target_dir = os.path.dirname(os.path.abspath(file_path)) or "."
+        fd, tmp_path = tempfile.mkstemp(prefix=".node_inspect_save_", suffix=".tmp", dir=target_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                if file_type == "json":
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+                    f.write("\n")
+                elif file_type == "yaml":
+                    if isinstance(data, str):
+                        f.write(data)
+                    else:
+                        import ruamel.yaml as yaml
+                        y = yaml.YAML(typ="rt")
+                        y.preserve_quotes = True
+                        y.dump(data, f)
+                else:
+                    f.write(str(data))
+            os.replace(tmp_path, file_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            raise
 
 
 class FileLoadWorker(QThread):

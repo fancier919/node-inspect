@@ -1,13 +1,14 @@
 """Detail inspector view for displaying tables (DataFrame, ndarray) and formatted raw values."""
 
 import json
+import math
 from typing import Any, Optional
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal, QSize
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabWidget,
     QTableView, QPlainTextEdit, QPushButton, QHeaderView, QApplication,
-    QSizePolicy
+    QSizePolicy, QComboBox
 )
 
 from node_inspect.ui.theme import COLORS, get_type_color
@@ -194,10 +195,13 @@ class DetailInspectorWidget(QWidget):
     """Right pane widget to inspect selected node details."""
 
     closed = Signal()
+    value_applied = Signal(object, object)  # (node_item, new_value)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.current_value: Any = None
+        self.current_node_item: Any = None
+        self.edit_mode: bool = False
         # Allow flexible shrinking so contents do not force resize on parent splitter
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._init_ui()
@@ -265,10 +269,53 @@ class DetailInspectorWidget(QWidget):
         self.table_view.verticalHeader().setDefaultSectionSize(19)
         self.tab_widget.addTab(self.table_view, "Table")
 
-        # 2. Raw Text / JSON Tab
-        self.text_edit = QPlainTextEdit(self)
+        # 2. Raw Text / JSON Tab (with optional restricted scalar edit bar)
+        raw_tab = QWidget(self)
+        raw_layout = QVBoxLayout(raw_tab)
+        raw_layout.setContentsMargins(0, 0, 0, 0)
+        raw_layout.setSpacing(4)
+
+        self.edit_bar = QWidget(raw_tab)
+        edit_bar_layout = QHBoxLayout(self.edit_bar)
+        edit_bar_layout.setContentsMargins(4, 4, 4, 2)
+        edit_bar_layout.setSpacing(6)
+
+        edit_type_label = QLabel("Type:", self.edit_bar)
+        self.edit_type_combo = QComboBox(self.edit_bar)
+        self.edit_type_combo.addItems(["str", "int", "float", "bool", "None"])
+        self.edit_type_combo.setFixedWidth(68)
+        self.edit_type_combo.currentTextChanged.connect(self._on_edit_type_changed)
+
+        self.edit_bool_combo = QComboBox(self.edit_bar)
+        self.edit_bool_combo.addItems(["True", "False"])
+        self.edit_bool_combo.setFixedWidth(72)
+        self.edit_bool_combo.hide()
+
+        self.apply_btn = QPushButton("Apply", self.edit_bar)
+        self.apply_btn.setFixedHeight(22)
+        self.apply_btn.clicked.connect(self._on_apply_clicked)
+
+        self.revert_btn = QPushButton("Revert", self.edit_bar)
+        self.revert_btn.setFixedHeight(22)
+        self.revert_btn.clicked.connect(self._on_revert_clicked)
+
+        self.edit_status_label = QLabel("", self.edit_bar)
+        self.edit_status_label.setStyleSheet("color: #d9534f; font-size: 11px;")
+
+        edit_bar_layout.addWidget(edit_type_label)
+        edit_bar_layout.addWidget(self.edit_type_combo)
+        edit_bar_layout.addWidget(self.edit_bool_combo)
+        edit_bar_layout.addWidget(self.apply_btn)
+        edit_bar_layout.addWidget(self.revert_btn)
+        edit_bar_layout.addWidget(self.edit_status_label, 1)
+        self.edit_bar.hide()
+
+        self.text_edit = QPlainTextEdit(raw_tab)
         self.text_edit.setReadOnly(True)
-        self.tab_widget.addTab(self.text_edit, "Raw / JSON")
+
+        raw_layout.addWidget(self.edit_bar)
+        raw_layout.addWidget(self.text_edit)
+        self.tab_widget.addTab(raw_tab, "Raw / JSON")
 
         self._text_dirty = True
         self._current_data_type = ""
@@ -338,13 +385,102 @@ class DetailInspectorWidget(QWidget):
         self.text_edit.setPlainText(text_content)
         self._text_dirty = False
 
-    def display_node(self, key: str, value: Any, data_type: str, summary: str):
+    def set_edit_mode(self, enabled: bool):
+        """Enable or disable restricted scalar editing UI."""
+        self.edit_mode = bool(enabled)
+        self._refresh_edit_controls()
+
+    def _can_edit_current_node(self) -> bool:
+        if not self.edit_mode or self.current_node_item is None:
+            return False
+        if not hasattr(self.current_node_item, "is_editable_scalar") or not self.current_node_item.is_editable_scalar():
+            return False
+        # Do not allow editing truncated strings to avoid accidental data loss
+        if isinstance(self.current_value, str) and len(self.current_value) > MAX_PREVIEW_CHARS:
+            return False
+        return True
+
+    def _refresh_edit_controls(self):
+        self.edit_status_label.setText("")
+        if not self._can_edit_current_node():
+            self.edit_bar.hide()
+            self.text_edit.setReadOnly(True)
+            return
+
+        val = self.current_value
+        if val is None:
+            t_name = "None"
+        elif isinstance(val, bool):
+            t_name = "bool"
+        elif isinstance(val, int):
+            t_name = "int"
+        elif isinstance(val, float):
+            t_name = "float"
+        else:
+            t_name = "str"
+
+        self.edit_type_combo.blockSignals(True)
+        self.edit_type_combo.setCurrentText(t_name)
+        self.edit_type_combo.blockSignals(False)
+
+        if t_name == "bool":
+            self.edit_bool_combo.setCurrentText("True" if val else "False")
+
+        self.edit_bar.show()
+        self._on_edit_type_changed(t_name)
+
+    def _on_edit_type_changed(self, type_name: str):
+        self.edit_status_label.setText("")
+        if type_name == "bool":
+            self.edit_bool_combo.show()
+            self.text_edit.setReadOnly(True)
+        elif type_name == "None":
+            self.edit_bool_combo.hide()
+            self.text_edit.setReadOnly(True)
+        else:
+            self.edit_bool_combo.hide()
+            self.text_edit.setReadOnly(False)
+
+    def _on_revert_clicked(self):
+        self._update_text_content()
+        self._refresh_edit_controls()
+
+    def _on_apply_clicked(self):
+        if not self._can_edit_current_node():
+            return
+
+        target_type = self.edit_type_combo.currentText()
+        raw_text = self.text_edit.toPlainText()
+
+        try:
+            if target_type == "None":
+                new_val: Any = None
+            elif target_type == "bool":
+                new_val = self.edit_bool_combo.currentText() == "True"
+            elif target_type == "int":
+                new_val = int(raw_text.strip())
+            elif target_type == "float":
+                parsed_f = float(raw_text.strip())
+                if not math.isfinite(parsed_f):
+                    raise ValueError("NaN / Infinity is not allowed")
+                new_val = parsed_f
+            else:
+                new_val = raw_text
+        except ValueError as e:
+            self.edit_status_label.setText(f"Invalid {target_type}: {e}")
+            return
+
+        self.edit_status_label.setText("")
+        self.value_applied.emit(self.current_node_item, new_val)
+
+    def display_node(self, key: str, value: Any, data_type: str, summary: str, node_item: Any = None):
         """Update inspector with node information."""
         from node_inspect.ui.theme import ThemeManager
         colors = ThemeManager.get_colors()
         fg, bg, bd = ThemeManager.get_type_palette(data_type)
 
         self.current_value = value
+        self.current_node_item = node_item
         self._current_data_type = data_type
         self._text_dirty = True
 
@@ -388,6 +524,8 @@ class DetailInspectorWidget(QWidget):
             self.tab_widget.setTabVisible(0, False)
             self.tab_widget.setCurrentIndex(1)
             self._update_text_content()
+
+        self._refresh_edit_controls()
 
     def _copy_content(self):
         """Copy current inspector content to clipboard."""

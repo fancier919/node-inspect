@@ -112,10 +112,21 @@ def get_type_and_summary(value: Any) -> tuple[str, str, bool, bool]:
 class NodeItem:
     """A node in the hierarchical tree structure supporting lazy child loading."""
 
-    def __init__(self, key: str, value: Any, parent: Optional[NodeItem] = None):
+    def __init__(
+        self,
+        key: str,
+        value: Any,
+        parent: Optional[NodeItem] = None,
+        container_key: Any = None,
+        is_chunk: bool = False,
+        chunk_offset: int = 0,
+    ):
         self.key: str = str(key)
         self.raw_value: Any = value
         self.parent: Optional[NodeItem] = parent
+        self.container_key: Any = container_key
+        self.is_chunk: bool = is_chunk
+        self.chunk_offset: int = chunk_offset
         self.children: List[NodeItem] = []
 
         type_name, summary, is_container, is_special_lazy = get_type_and_summary(value)
@@ -128,6 +139,30 @@ class NodeItem:
         self.is_loaded: bool = False
         # If special lazy, has user explicitly triggered expansion (double-click)?
         self.is_explicitly_expanded: bool = not is_special_lazy
+
+    def is_editable_scalar(self) -> bool:
+        """Return True if this node holds an editable scalar value inside a mutable container or root."""
+        if self.is_chunk or self.is_container:
+            return False
+        if not (self.raw_value is None or isinstance(self.raw_value, (str, int, float, bool))):
+            return False
+        if self.parent is None:
+            return False
+        # Disallow editing inside immutable containers like tuple/set/frozenset
+        target_parent = self.parent.parent if self.parent.is_chunk else self.parent
+        if target_parent is None:
+            return False
+        if target_parent.key == "<root>" and self.container_key is None:
+            return True
+        return isinstance(target_parent.raw_value, (dict, list))
+
+    def refresh_display_fields(self):
+        """Recompute data_type, summary, and flags after raw_value is updated."""
+        type_name, summary, is_container, is_special_lazy = get_type_and_summary(self.raw_value)
+        self.data_type = type_name
+        self.summary = summary
+        self.is_container = is_container
+        self.is_special_lazy = is_special_lazy
 
     def child_count(self) -> int:
         self._ensure_loaded()
@@ -170,23 +205,32 @@ class NodeItem:
         # Dict
         if isinstance(val, dict):
             for k, v in val.items():
-                self.children.append(NodeItem(k, v, self))
+                self.children.append(NodeItem(k, v, self, container_key=k))
             return
 
         # List / Tuple / Set
         if isinstance(val, (list, tuple, set, frozenset)):
             items = list(val)
+            is_mutable_list = isinstance(val, list)
             # If list is very large, partition into chunks of 100 for responsive virtualization
             if len(items) > 100:
                 chunk_size = 100
                 for start_idx in range(0, len(items), chunk_size):
                     end_idx = min(start_idx + chunk_size, len(items))
                     chunk = items[start_idx:end_idx]
-                    chunk_node = NodeItem(f"[{start_idx} .. {end_idx - 1}]", chunk, self)
+                    chunk_node = NodeItem(
+                        f"[{start_idx} .. {end_idx - 1}]",
+                        chunk,
+                        self,
+                        is_chunk=True,
+                        chunk_offset=start_idx,
+                    )
                     self.children.append(chunk_node)
             else:
                 for idx, item in enumerate(items):
-                    self.children.append(NodeItem(f"[{idx}]", item, self))
+                    actual_idx = (self.chunk_offset + idx) if self.is_chunk else idx
+                    ckey = actual_idx if (is_mutable_list or self.is_chunk) else None
+                    self.children.append(NodeItem(f"[{actual_idx}]", item, self, container_key=ckey))
             return
 
         # NumPy ndarray (when expanded)
@@ -264,23 +308,79 @@ class NodeTreeModel(QAbstractItemModel):
 
     def __init__(self, root_data: Any = None, parent=None):
         super().__init__(parent)
+        self.raw_data: Any = None
         self.root_item = NodeItem("<root>", None)
         if root_data is not None:
             self.set_data(root_data)
 
     def set_data(self, data: Any):
         self.beginResetModel()
-        self.root_item = NodeItem("<root>", None)
+        self.raw_data = data
+        self.root_item = NodeItem("<root>", data)
         if isinstance(data, dict):
             for k, v in data.items():
-                self.root_item.children.append(NodeItem(k, v, self.root_item))
+                self.root_item.children.append(NodeItem(k, v, self.root_item, container_key=k))
         elif isinstance(data, list):
             for idx, item in enumerate(data):
-                self.root_item.children.append(NodeItem(f"[{idx}]", item, self.root_item))
+                self.root_item.children.append(NodeItem(f"[{idx}]", item, self.root_item, container_key=idx))
         else:
-            self.root_item.children.append(NodeItem("data", data, self.root_item))
+            self.root_item.children.append(NodeItem("data", data, self.root_item, container_key=None))
         self.root_item.is_loaded = True
         self.endResetModel()
+
+    def index_for_item(self, item: NodeItem, column: int = 0) -> QModelIndex:
+        """Build a QModelIndex for a given NodeItem."""
+        if item is None or item == self.root_item or item.parent is None:
+            return QModelIndex()
+        try:
+            row = item.row()
+        except ValueError:
+            return QModelIndex()
+        return self.createIndex(row, column, item)
+
+    def update_item_value(self, item: NodeItem, new_value: Any) -> bool:
+        """Update an existing scalar node value in place within the underlying raw_data."""
+        if item is None or not item.is_editable_scalar():
+            return False
+
+        parent = item.parent
+        if parent is None:
+            return False
+
+        if parent.is_chunk:
+            real_parent = parent.parent
+            if real_parent is None or not isinstance(real_parent.raw_value, list):
+                return False
+            idx = item.container_key
+            if not isinstance(idx, int) or not (0 <= idx < len(real_parent.raw_value)):
+                return False
+            real_parent.raw_value[idx] = new_value
+            local_idx = idx - parent.chunk_offset
+            if isinstance(parent.raw_value, list) and 0 <= local_idx < len(parent.raw_value):
+                parent.raw_value[local_idx] = new_value
+        elif parent == self.root_item and item.container_key is None:
+            self.raw_data = new_value
+            self.root_item.raw_value = new_value
+        elif isinstance(parent.raw_value, dict):
+            if item.container_key not in parent.raw_value:
+                return False
+            parent.raw_value[item.container_key] = new_value
+        elif isinstance(parent.raw_value, list):
+            idx = item.container_key
+            if not isinstance(idx, int) or not (0 <= idx < len(parent.raw_value)):
+                return False
+            parent.raw_value[idx] = new_value
+        else:
+            return False
+
+        item.raw_value = new_value
+        item.refresh_display_fields()
+
+        left_idx = self.index_for_item(item, 0)
+        right_idx = self.index_for_item(item, len(self.COLUMNS) - 1)
+        if left_idx.isValid() and right_idx.isValid():
+            self.dataChanged.emit(left_idx, right_idx, [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.UserRole])
+        return True
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return len(self.COLUMNS)

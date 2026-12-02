@@ -4,7 +4,7 @@ import os
 import time
 from typing import Optional
 from PySide6.QtCore import Qt, QRegularExpression
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QDragEnterEvent, QDropEvent, QCloseEvent
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
     QFileDialog, QMessageBox, QLineEdit, QLabel, QPushButton,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from node_inspect.core.node_model import NodeTreeModel
-from node_inspect.core.loader import FileLoadWorker
+from node_inspect.core.loader import DataLoader, FileLoadWorker
 from node_inspect.ui.tree_view import NodeTreeView, FilterProxyModel
 from node_inspect.ui.detail_inspector import DetailInspectorWidget
 from node_inspect.ui.spinner import LoadingIndicator
@@ -31,6 +31,11 @@ class MainWindow(QMainWindow):
         self.current_file_path: Optional[str] = None
         self.load_worker: Optional[FileLoadWorker] = None
         self.start_time: float = 0
+        self.is_file_editable: bool = False
+        self.edit_mode: bool = False
+        self.is_dirty: bool = False
+        self._last_selected_item = None
+        self._last_selected_node = None
 
         self._init_ui()
         self.setStyleSheet(VSCODE_STYLE_SHEET)
@@ -54,6 +59,29 @@ class MainWindow(QMainWindow):
         open_action.setStatusTip("Open data file (.json, .pkl, .parquet, etc.)")
         open_action.triggered.connect(self._browse_and_open_file)
         toolbar.addAction(open_action)
+
+        # Save / Save As Actions (enabled only for editable text formats)
+        self.save_action = QAction("Save", self)
+        self.save_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_action.setStatusTip("Save changes to current file (Ctrl+S)")
+        self.save_action.setEnabled(False)
+        self.save_action.triggered.connect(self._save_file)
+        toolbar.addAction(self.save_action)
+
+        self.save_as_action = QAction("Save As", self)
+        self.save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
+        self.save_as_action.setStatusTip("Save editable file to a new path")
+        self.save_as_action.setEnabled(False)
+        self.save_as_action.triggered.connect(self._save_file_as)
+        toolbar.addAction(self.save_as_action)
+
+        self.edit_mode_btn = QPushButton("🔒 Edit")
+        self.edit_mode_btn.setCheckable(True)
+        self.edit_mode_btn.setChecked(False)
+        self.edit_mode_btn.setEnabled(False)
+        self.edit_mode_btn.setToolTip("Toggle restricted edit mode (JSON / YAML / text scalar values only)")
+        self.edit_mode_btn.toggled.connect(self._on_edit_mode_toggled)
+        toolbar.addWidget(self.edit_mode_btn)
 
         toolbar.addSeparator()
 
@@ -117,6 +145,7 @@ class MainWindow(QMainWindow):
         self.tree_view.header().resizeSection(2, 220)
 
         # Connect signals
+        self.tree_view.node_item_selected.connect(self._on_node_item_selected)
         self.tree_view.node_selected.connect(self._on_node_selected)
         self.tree_view.special_node_expanded.connect(self._on_special_expanded)
         self.tree_view.action_triggered.connect(lambda msg: self.status_bar.showMessage(msg, 4000))
@@ -126,6 +155,7 @@ class MainWindow(QMainWindow):
         # Detail Inspector
         self.detail_inspector = DetailInspectorWidget(self)
         self.detail_inspector.closed.connect(self._on_inspector_closed)
+        self.detail_inspector.value_applied.connect(self._on_value_applied)
         self.splitter.addWidget(self.detail_inspector)
 
         # Configure splitter resize weights: tree absorbs extra width, inspector preserves user-set size
@@ -182,7 +212,20 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error", f"File not found: {file_path}")
             return
 
+        if not self._confirm_discard_unsaved():
+            return
+
         self.current_file_path = file_path
+        self.is_dirty = False
+        self.is_file_editable = False
+        self._last_selected_item = None
+        self._last_selected_node = None
+        self.edit_mode_btn.setChecked(False)
+        self.edit_mode_btn.setEnabled(False)
+        self.save_action.setEnabled(False)
+        self.save_as_action.setEnabled(False)
+        self.detail_inspector.set_edit_mode(False)
+
         self.start_time = time.time()
         filename = os.path.basename(file_path)
 
@@ -200,6 +243,14 @@ class MainWindow(QMainWindow):
         self.load_worker.error.connect(self._on_file_load_error)
         self.load_worker.start()
 
+    def _update_window_title(self):
+        if self.current_file_path:
+            filename = os.path.basename(self.current_file_path)
+            dirty_marker = " *" if self.is_dirty else ""
+            self.setWindowTitle(f"NodeInspect - {filename}{dirty_marker}")
+        else:
+            self.setWindowTitle("NodeInspect - Variable & Data Structure Inspector")
+
     def _on_file_loaded(self, data):
         self.loading_indicator.hide_loading()
         elapsed = (time.time() - self.start_time) * 1000
@@ -210,8 +261,21 @@ class MainWindow(QMainWindow):
         # Automatically expand custom_metadata for Parquet or structured metadata
         self._expand_custom_metadata_if_present()
 
+        self.is_dirty = False
+        self.is_file_editable = DataLoader.is_editable_file(self.current_file_path, data)
+        self.edit_mode_btn.setChecked(False)
+        self.edit_mode_btn.setEnabled(self.is_file_editable)
+        self.save_action.setEnabled(False)
+        self.save_as_action.setEnabled(self.is_file_editable)
+        self.detail_inspector.set_edit_mode(False)
+
+        if self.is_file_editable:
+            self.edit_mode_btn.setToolTip("Toggle restricted edit mode (existing scalar values only)")
+        else:
+            self.edit_mode_btn.setToolTip("Read-only format (editing is limited to JSON / YAML / text files)")
+
+        self._update_window_title()
         filename = os.path.basename(self.current_file_path)
-        self.setWindowTitle(f"NodeInspect - {filename}")
         self.status_bar.showMessage(f"Loaded {filename} in {elapsed:.1f} ms")
 
     def _expand_custom_metadata_if_present(self):
@@ -263,11 +327,26 @@ class MainWindow(QMainWindow):
         # Re-render active inspector node with new theme colors if visible
         if hasattr(self, "_last_selected_node") and self._last_selected_node:
             k, v, dt, sm = self._last_selected_node
-            self.detail_inspector.display_node(k, v, dt, sm)
+            self.detail_inspector.display_node(k, v, dt, sm, node_item=self._last_selected_item)
 
         self.tree_view.viewport().update()
         theme_title = "VS Code Dark+" if new_theme == "dark" else "Soft Gray Light"
         self.status_bar.showMessage(f"Theme switched to: {theme_title}", 3000)
+
+    def _on_edit_mode_toggled(self, checked: bool):
+        if checked and not self.is_file_editable:
+            self.edit_mode_btn.setChecked(False)
+            return
+        self.edit_mode = checked
+        self.edit_mode_btn.setText("🔓 Edit" if checked else "🔒 Edit")
+        self.detail_inspector.set_edit_mode(checked)
+        if checked:
+            self.status_bar.showMessage("Edit Mode ON: Select a scalar value to edit, then Apply and Save (Ctrl+S).", 4000)
+        else:
+            self.status_bar.showMessage("Edit Mode OFF (Read-Only).", 3000)
+
+    def _on_node_item_selected(self, item):
+        self._last_selected_item = item
 
     def _on_node_selected(self, key: str, value: object, data_type: str, summary: str):
         """Handle tree node selection: show inspector and lock panel sizes."""
@@ -277,9 +356,80 @@ class MainWindow(QMainWindow):
 
         # Capture current sizes so content updates cannot alter splitter dimensions
         current_sizes = self.splitter.sizes()
-        self.detail_inspector.display_node(key, value, data_type, summary)
+        self.detail_inspector.display_node(key, value, data_type, summary, node_item=self._last_selected_item)
         if len(current_sizes) == 2 and current_sizes[1] > 0:
             self.splitter.setSizes(current_sizes)
+
+    def _on_value_applied(self, node_item, new_value):
+        """Apply edited scalar value to the in-memory tree model and mark document dirty."""
+        if not self.is_file_editable or not self.edit_mode:
+            return
+        if self.tree_model.update_item_value(node_item, new_value):
+            self.is_dirty = True
+            self.save_action.setEnabled(True)
+            self._update_window_title()
+            self._last_selected_node = (node_item.key, node_item.raw_value, node_item.data_type, node_item.summary)
+            self.detail_inspector.display_node(
+                node_item.key, node_item.raw_value, node_item.data_type, node_item.summary, node_item=node_item
+            )
+            self.tree_view.viewport().update()
+            self.status_bar.showMessage(f"Updated '{node_item.key}' (unsaved - press Ctrl+S to save)", 4000)
+
+    def _save_file(self) -> bool:
+        """Save current editable data back to current_file_path."""
+        if not self.is_file_editable or not self.current_file_path:
+            return False
+        try:
+            DataLoader.save_file(self.current_file_path, self.tree_model.raw_data)
+            self.is_dirty = False
+            self.save_action.setEnabled(False)
+            self._update_window_title()
+            self.status_bar.showMessage(f"Saved: {os.path.basename(self.current_file_path)}", 4000)
+            return True
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"Failed to save file:\n{type(e).__name__}: {e}")
+            return False
+
+    def _save_file_as(self) -> bool:
+        """Save current editable data to a newly selected file path."""
+        if not self.is_file_editable:
+            return False
+        default_path = self.current_file_path or ""
+        file_path, _ = QFileDialog.getSaveFileName(self, "Save File As", default_path, "All Files (*.*)")
+        if not file_path:
+            return False
+        try:
+            DataLoader.save_file(file_path, self.tree_model.raw_data)
+            self.current_file_path = file_path
+            self.is_dirty = False
+            self.save_action.setEnabled(False)
+            self._update_window_title()
+            self.status_bar.showMessage(f"Saved as: {os.path.basename(file_path)}", 4000)
+            return True
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"Failed to save file:\n{type(e).__name__}: {e}")
+            return False
+
+    def _confirm_discard_unsaved(self) -> bool:
+        """Prompt user if there are unsaved changes. Returns True to proceed, False to cancel."""
+        if not self.is_dirty:
+            return True
+        reply = QMessageBox.question(
+            self,
+            "Unsaved Changes",
+            "You have unsaved changes. Do you want to save before continuing?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if reply == QMessageBox.StandardButton.Save:
+            return self._save_file()
+        return reply == QMessageBox.StandardButton.Discard
+
+    def closeEvent(self, event: QCloseEvent):
+        if self._confirm_discard_unsaved():
+            event.accept()
+        else:
+            event.ignore()
 
     def _on_special_expanded(self, msg: str):
         self.status_bar.showMessage(msg, 4000)

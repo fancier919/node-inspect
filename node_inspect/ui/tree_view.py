@@ -124,6 +124,7 @@ class NodeTreeView(QTreeView):
     """VS Code style TreeView with smooth expansion and context menu."""
 
     node_selected = Signal(str, object, str, str)  # key, raw_value, type, summary
+    node_item_selected = Signal(object)            # NodeItem instance
     special_node_expanded = Signal(str)           # triggered message
     action_triggered = Signal(str)                # user feedback message
 
@@ -158,6 +159,7 @@ class NodeTreeView(QTreeView):
     def _on_clicked(self, index: QModelIndex):
         item = self._get_node_item(index)
         if item:
+            self.node_item_selected.emit(item)
             self.node_selected.emit(item.key, item.raw_value, item.data_type, item.summary)
 
     def _execute_custom_action(self, action: dict, item: NodeItem):
@@ -211,6 +213,7 @@ class NodeTreeView(QTreeView):
         matched_action = ConfigManager.find_matching_action(item.key, item.raw_value)
         if matched_action:
             self._execute_custom_action(matched_action, item)
+            self.node_item_selected.emit(item)
             self.node_selected.emit(item.key, item.raw_value, item.data_type, item.summary)
             return
 
@@ -218,6 +221,7 @@ class NodeTreeView(QTreeView):
         resolved_path = ConfigManager.resolve_existing_path(item.raw_value, base_dir)
         if resolved_path:
             self._open_in_default_program(resolved_path)
+            self.node_item_selected.emit(item)
             self.node_selected.emit(item.key, item.raw_value, item.data_type, item.summary)
             return
 
@@ -239,6 +243,7 @@ class NodeTreeView(QTreeView):
             else:
                 self.expand(index)
 
+        self.node_item_selected.emit(item)
         self.node_selected.emit(item.key, item.raw_value, item.data_type, item.summary)
 
     def _show_context_menu(self, pos):
