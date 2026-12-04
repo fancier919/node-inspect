@@ -276,6 +276,7 @@ class DetailInspectorWidget(QWidget):
         raw_layout.setSpacing(4)
 
         self.edit_bar = QWidget(raw_tab)
+        self.edit_bar.setObjectName("inspectorEditBar")
         edit_bar_layout = QHBoxLayout(self.edit_bar)
         edit_bar_layout.setContentsMargins(4, 4, 4, 2)
         edit_bar_layout.setSpacing(6)

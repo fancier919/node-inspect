@@ -181,6 +181,18 @@ QToolButton:pressed, QPushButton:pressed {{
     color: {c["accent_text"]};
 }}
 
+QToolButton:checked, QPushButton:checked {{
+    background-color: {c["accent_subtle"]};
+    border-color: {c["accent"]};
+    color: {c["text_heading"]};
+}}
+
+QToolButton:disabled, QPushButton:disabled {{
+    color: {c["text_muted"]};
+    background-color: {c["bg_toolbar"]};
+    border-color: {c["border_light"]};
+}}
+
 /* Search and Inputs */
 QLineEdit {{
     background-color: {c["bg_input"]};
@@ -194,6 +206,58 @@ QLineEdit {{
 
 QLineEdit:focus {{
     border: 1px solid {c["accent"]};
+}}
+
+/* ComboBox & Dropdowns */
+QComboBox {{
+    background-color: {c["bg_input"]};
+    color: {c["text_heading"]};
+    border: 1px solid {c["border"]};
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-size: 11px;
+}}
+
+QComboBox:hover, QComboBox:focus {{
+    border-color: {c["accent"]};
+}}
+
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 18px;
+    border-left: 1px solid {c["border"]};
+    background-color: {c["bg_button"]};
+    border-top-right-radius: 3px;
+    border-bottom-right-radius: 3px;
+}}
+
+QComboBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid {c["text_main"]};
+}}
+
+QComboBox QAbstractItemView {{
+    background-color: {c["bg_panel"]};
+    color: {c["text_main"]};
+    border: 1px solid {c["border"]};
+    selection-background-color: {c["accent"]};
+    selection-color: {c["accent_text"]};
+    outline: none;
+}}
+
+QComboBox QAbstractItemView::item {{
+    padding: 3px 6px;
+    background-color: {c["bg_panel"]};
+    color: {c["text_main"]};
+}}
+
+QComboBox QAbstractItemView::item:selected {{
+    background-color: {c["accent"]};
+    color: {c["accent_text"]};
 }}
 
 /* Tree View */
@@ -261,6 +325,11 @@ QWidget#inspectorHeader {{
     background-color: {c["bg_header"]};
     border-bottom: 1px solid {c["border"]};
     border-radius: 3px;
+}}
+
+QWidget#inspectorEditBar {{
+    background-color: {c["bg_toolbar"]};
+    border-bottom: 1px solid {c["border"]};
 }}
 
 QLabel#inspectorTitle {{
