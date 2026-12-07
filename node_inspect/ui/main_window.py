@@ -246,8 +246,8 @@ class MainWindow(QMainWindow):
     def _update_window_title(self):
         if self.current_file_path:
             filename = os.path.basename(self.current_file_path)
-            dirty_marker = " *" if self.is_dirty else ""
-            self.setWindowTitle(f"NodeInspect - {filename}{dirty_marker}")
+            dirty_prefix = "*" if self.is_dirty else ""
+            self.setWindowTitle(f"{dirty_prefix}{filename} - NodeInspect")
         else:
             self.setWindowTitle("NodeInspect - Variable & Data Structure Inspector")
 

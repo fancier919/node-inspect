@@ -121,12 +121,13 @@ class TestRestrictedEditMode(unittest.TestCase):
         self.assertTrue(win.is_dirty)
         self.assertTrue(win.save_action.isEnabled())
         self.assertEqual(retries_item.raw_value, 7)
-        self.assertTrue(win.windowTitle().endswith("*"))
+        self.assertEqual(win.windowTitle(), "*gui_edit.json - NodeInspect")
 
         # Save to disk
         self.assertTrue(win._save_file())
         self.assertFalse(win.is_dirty)
         self.assertFalse(win.save_action.isEnabled())
+        self.assertEqual(win.windowTitle(), "gui_edit.json - NodeInspect")
 
         reloaded = DataLoader.load_file(json_path)
         self.assertEqual(reloaded["retries"], 7)
